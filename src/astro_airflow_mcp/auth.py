@@ -1,13 +1,18 @@
 """Auth0 authorization code authentication for the Airflow MCP server.
 
 Flow:
-1. `login()` opens browser to Auth0 authorize URL with redirect to the
-   Airflow plugin callback (`/oauth/mcp-callback`)
-2. The plugin exchanges the Auth0 code server-side (using client_secret),
-   looks up the FAB user, and mints an Airflow API JWT - displayed on a
-   page for the user to copy
+1. `login()` opens the browser to the Airflow plugin login endpoint
+   (`/oauth/mcp-login`), which generates the OAuth `state` and PKCE
+   verifier, keeps them in a short-lived cookie, and redirects to Auth0
+2. Auth0 redirects back to the plugin callback (`/oauth/mcp-callback`),
+   which checks `state` against the cookie, exchanges the code server-side
+   (using the PKCE verifier and client_secret), looks up the FAB user, and
+   mints an Airflow API JWT - displayed on a page for the user to copy
 3. User pastes the Airflow JWT back into the CLI
 4. Token is stored locally for the MCP server to use
+
+The CLI cannot validate `state` itself because the token comes back by
+copy-paste, not by redirect, so the plugin owns `state` and PKCE.
 
 Two entry points:
 - `login()`: interactive CLI command (run by user in terminal)
@@ -20,11 +25,10 @@ Tokens are stored per-environment, keyed by Auth0 domain:
 import base64
 import json
 import re
-import secrets
 import time
 import webbrowser
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse, urlunparse
 
 from astro_airflow_mcp.logging import get_logger
 
@@ -33,6 +37,8 @@ logger = get_logger(__name__)
 TOKEN_DIR = Path.home() / ".config" / "astro-airflow-mcp" / "tokens"
 # Legacy single-file path (for migration)
 LEGACY_TOKEN_FILE = Path.home() / ".config" / "astro-airflow-mcp" / "token.json"
+CALLBACK_PATH_SUFFIX = "/mcp-callback"
+LOGIN_PATH_SUFFIX = "/mcp-login"
 DEFAULT_EXPIRY_SECONDS = 86400
 EXPIRY_BUFFER_SECONDS = 1800
 
@@ -106,39 +112,51 @@ def _token_is_expired(token_data: dict) -> bool:
     return (time.time() - fetched_at) >= (expires_in - EXPIRY_BUFFER_SECONDS)
 
 
+def login_url_for_callback(callback_url: str, audience: str = "") -> str:
+    """Derive the plugin login URL from its callback URL.
+
+    Examples:
+        https://airflow.example.com/oauth/mcp-callback
+            -> https://airflow.example.com/oauth/mcp-login
+
+    Raises:
+        ValueError: If the callback URL path does not end with /mcp-callback.
+    """
+    parsed = urlparse(callback_url)
+    path = parsed.path.rstrip("/")
+    if parsed.scheme not in ("http", "https") or not path.endswith(CALLBACK_PATH_SUFFIX):
+        raise ValueError(
+            f"Callback URL must be an http(s) URL ending with {CALLBACK_PATH_SUFFIX}: "
+            f"{callback_url}"
+        )
+    login_path = path[: -len(CALLBACK_PATH_SUFFIX)] + LOGIN_PATH_SUFFIX
+    query = urlencode({"audience": audience}) if audience else ""
+    return urlunparse(parsed._replace(path=login_path, params="", query=query, fragment=""))
+
+
 def login(
     auth0_domain: str,
-    client_id: str,
-    audience: str,
     callback_url: str,
-    scopes: str = "openid profile email",
+    audience: str = "",
 ) -> bool:
-    """Interactive login. Opens browser to Auth0, user pastes back the Airflow JWT.
+    """Interactive login. Opens browser to the plugin, user pastes back the Airflow JWT.
 
     The callback_url should point to the Airflow plugin endpoint
-    (e.g., https://<your-domain>/oauth/mcp-callback).
+    (e.g., https://<your-domain>/oauth/mcp-callback). The browser is sent to
+    the sibling login endpoint (/oauth/mcp-login), which starts the Auth0
+    flow with state and PKCE.
 
     Token is stored keyed by auth0_domain, so each Auth0 tenant
     (integration vs production) gets its own token file automatically.
     """
-    authorize_params = {
-        "response_type": "code",
-        "client_id": client_id,
-        "redirect_uri": callback_url,
-        "scope": scopes,
-        "state": secrets.token_urlsafe(32),
-    }
-    if audience:
-        authorize_params["audience"] = audience
-
-    authorize_url = f"https://{auth0_domain}/authorize?{urlencode(authorize_params)}"
+    login_url = login_url_for_callback(callback_url, audience)
 
     print(
         f"\nAuthenticating via: {auth0_domain}\n"
         f"Opening browser for Auth0 login...\n"
-        f"\nIf the browser doesn't open, visit:\n{authorize_url}\n"
+        f"\nIf the browser doesn't open, visit:\n{login_url}\n"
     )
-    webbrowser.open(authorize_url)
+    webbrowser.open(login_url)
 
     print(
         "\nAfter logging in, you'll see a page with an Airflow API token.\n"

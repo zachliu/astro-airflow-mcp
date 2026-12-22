@@ -24,7 +24,7 @@ def main():
     parser.add_argument(
         "--auth0-client-id",
         default=os.getenv("AUTH0_CLIENT_ID"),
-        help="Auth0 application client ID",
+        help="Auth0 application client ID (not needed for login)",
     )
     parser.add_argument(
         "--auth0-audience",
@@ -83,19 +83,19 @@ def main():
     missing = []
     if not args.auth0_domain:
         missing.append("--auth0-domain")
-    if not args.auth0_client_id:
-        missing.append("--auth0-client-id")
     if not args.auth0_callback_url:
         missing.append("--auth0-callback-url")
     if missing:
         parser.error(f"the following arguments are required for login: {', '.join(missing)}")
 
-    ok = login(
-        auth0_domain=args.auth0_domain,
-        client_id=args.auth0_client_id,
-        audience=args.auth0_audience,
-        callback_url=args.auth0_callback_url,
-    )
+    try:
+        ok = login(
+            auth0_domain=args.auth0_domain,
+            callback_url=args.auth0_callback_url,
+            audience=args.auth0_audience,
+        )
+    except ValueError as e:
+        parser.error(str(e))
     sys.exit(0 if ok else 1)
 
 

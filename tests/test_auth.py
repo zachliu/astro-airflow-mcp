@@ -3,6 +3,8 @@
 import json
 import time
 
+import pytest
+
 from astro_airflow_mcp.auth import (
     LEGACY_TOKEN_FILE,
     TOKEN_DIR,
@@ -13,6 +15,8 @@ from astro_airflow_mcp.auth import (
     _token_is_expired,
     get_access_token,
     list_stored_environments,
+    login,
+    login_url_for_callback,
 )
 
 
@@ -224,3 +228,68 @@ class TestListStoredEnvironments:
         (tokens_dir / "bad.auth0.com.json").write_text("not json{{{")
 
         assert list_stored_environments() == []
+
+
+class TestLoginUrlForCallback:
+    def test_swaps_callback_for_login(self):
+        url = login_url_for_callback("https://airflow.example.com/oauth/mcp-callback")
+        assert url == "https://airflow.example.com/oauth/mcp-login"
+
+    def test_keeps_base_path_and_port(self):
+        url = login_url_for_callback("https://example.com:8443/airflow/oauth/mcp-callback/")
+        assert url == "https://example.com:8443/airflow/oauth/mcp-login"
+
+    def test_drops_query_and_fragment(self):
+        url = login_url_for_callback("https://airflow.example.com/oauth/mcp-callback?x=1#frag")
+        assert url == "https://airflow.example.com/oauth/mcp-login"
+
+    def test_passes_audience(self):
+        url = login_url_for_callback(
+            "https://airflow.example.com/oauth/mcp-callback", "https://api.example.com"
+        )
+        assert url == (
+            "https://airflow.example.com/oauth/mcp-login?audience=https%3A%2F%2Fapi.example.com"
+        )
+
+    @pytest.mark.parametrize(
+        "callback_url",
+        [
+            "https://airflow.example.com/oauth/other",
+            "airflow.example.com/oauth/mcp-callback",
+            "javascript:alert(1)//mcp-callback",
+        ],
+    )
+    def test_rejects_unexpected_callback(self, callback_url):
+        with pytest.raises(ValueError, match="mcp-callback"):
+            login_url_for_callback(callback_url)
+
+
+class TestLogin:
+    def test_opens_plugin_login_and_saves_token(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("astro_airflow_mcp.auth.TOKEN_DIR", tmp_path / "tokens")
+        opened = []
+        monkeypatch.setattr("astro_airflow_mcp.auth.webbrowser.open", opened.append)
+        monkeypatch.setattr("builtins.input", lambda _prompt: "  pasted.jwt.token  ")
+
+        ok = login(
+            auth0_domain="test.auth0.com",
+            callback_url="https://airflow.example.com/oauth/mcp-callback",
+        )
+
+        assert ok is True
+        assert opened == ["https://airflow.example.com/oauth/mcp-login"]
+        saved = json.loads((tmp_path / "tokens" / "test.auth0.com.json").read_text())
+        assert saved["access_token"] == "pasted.jwt.token"
+
+    def test_empty_paste_aborts(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("astro_airflow_mcp.auth.TOKEN_DIR", tmp_path / "tokens")
+        monkeypatch.setattr("astro_airflow_mcp.auth.webbrowser.open", lambda _url: True)
+        monkeypatch.setattr("builtins.input", lambda _prompt: "")
+
+        ok = login(
+            auth0_domain="test.auth0.com",
+            callback_url="https://airflow.example.com/oauth/mcp-callback",
+        )
+
+        assert ok is False
+        assert not (tmp_path / "tokens").exists()
