@@ -51,11 +51,12 @@ Run once (opens browser for Auth0 login):
 ```bash
 astro-airflow-mcp-login \
   --auth0-domain <your-auth0-domain> \
-  --auth0-client-id <your-auth0-client-id> \
   --auth0-callback-url <your-auth0-callback-url>
 ```
 
 After logging in, copy the token from the browser page and paste it into the CLI.
+
+The login must be started from this command (or by opening `<your-airflow-url>/oauth/mcp-login` directly). Opening the Auth0 authorize URL yourself will fail at the callback, because the plugin has no matching `state` cookie.
 
 ### 4. Restart Claude Code
 
@@ -69,13 +70,11 @@ Tokens are stored per Auth0 domain, so you can authenticate to multiple environm
 # Environment A (e.g., integration)
 astro-airflow-mcp-login \
   --auth0-domain <env-a-auth0-domain> \
-  --auth0-client-id <env-a-client-id> \
   --auth0-callback-url <env-a-callback-url>
 
 # Environment B (e.g., production)
 astro-airflow-mcp-login \
   --auth0-domain <env-b-auth0-domain> \
-  --auth0-client-id <env-b-client-id> \
   --auth0-callback-url <env-b-callback-url>
 ```
 
@@ -133,8 +132,8 @@ Connect clients to: `http://localhost:8000/mcp`
 
 This server uses Auth0 with an Airflow OAuth plugin. The flow:
 
-1. You run `astro-airflow-mcp-login` which opens Auth0 in your browser
-2. After authenticating, the Airflow plugin exchanges the Auth0 code for an Airflow API JWT
+1. You run `astro-airflow-mcp-login`, which opens the Airflow plugin's `/oauth/mcp-login` page in your browser. The plugin sets a short-lived `state` and PKCE cookie and redirects you to Auth0
+2. After authenticating, Auth0 redirects to the plugin's `/oauth/mcp-callback`, which checks `state` against the cookie and exchanges the Auth0 code (with the PKCE verifier) for an Airflow API JWT
 3. You paste the JWT back into the CLI, which stores it locally
 4. The MCP server uses the stored JWT for API calls (valid for 24 hours)
 
